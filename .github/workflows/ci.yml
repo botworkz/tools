@@ -89,7 +89,7 @@ jobs:
     - name: Install cargo-udeps
       uses: taiki-e/install-action@v2
       with:
-        tool: cargo-udeps
+        tool: cargo-udeps@0.1.61
     - name: cargo udeps
       run: cargo +nightly udeps --workspace --all-targets --locked
 
@@ -107,11 +107,11 @@ jobs:
       id: tarpaulin_install
       uses: taiki-e/install-action@v2
       with:
-        tool: cargo-tarpaulin
+        tool: cargo-tarpaulin@0.38.1
       continue-on-error: true
     - name: Fallback install cargo-tarpaulin
       if: steps.tarpaulin_install.outcome != 'success'
-      run: cargo install cargo-tarpaulin --locked
+      run: cargo install cargo-tarpaulin --version 0.38.1 --locked
     - name: Build plugin fixture cdylibs
       run: >-
         cargo build
