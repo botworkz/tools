@@ -1546,8 +1546,8 @@ fn read_u64_table(file: &mut File, offset: u64, count: usize) -> Result<Vec<u64>
     let mut raw = vec![0u8; byte_len];
     read_exact_at(file, offset, &mut raw)?;
     let mut out = Vec::with_capacity(count);
-    for chunk in raw.chunks_exact(8) {
-        out.push(u64::from_be_bytes(chunk.try_into().expect("slice length")));
+    for chunk in raw.as_chunks::<8>().0 {
+        out.push(u64::from_be_bytes(*chunk));
     }
     Ok(out)
 }
