@@ -80,11 +80,21 @@ pub(crate) fn interrupt_count() -> usize {
 }
 
 pub(crate) fn is_interrupted() -> bool {
-    interrupt_count() >= 1
+    interrupted_at(interrupt_count())
 }
 
 pub(crate) fn should_force_exit() -> bool {
-    interrupt_count() >= 2
+    force_exit_at(interrupt_count())
+}
+
+/// Whether so many interrupts mean the work is to stop.
+fn interrupted_at(count: usize) -> bool {
+    count >= 1
+}
+
+/// Whether so many interrupts mean botforge exits at once.
+fn force_exit_at(count: usize) -> bool {
+    count >= 2
 }
 
 pub(crate) fn maybe_hard_exit() {
@@ -121,8 +131,8 @@ pub(crate) fn kill_child(child: &mut Child) {
 #[cfg(test)]
 mod tests {
     use super::{
-        arm_interrupts, interrupt_count, is_interrupted, poll_interrupt, should_force_exit, ARMED,
-        INTERRUPT_COUNT,
+        arm_interrupts, force_exit_at, interrupt_count, interrupted_at, interrupted_error,
+        is_interrupted, ARMED, INTERRUPT_COUNT,
     };
     use std::sync::atomic::Ordering;
     use std::sync::Mutex;
@@ -140,27 +150,33 @@ mod tests {
         ARMED.store(false, Ordering::SeqCst);
         {
             let _guard = arm_interrupts().unwrap();
+            assert!(ARMED.load(Ordering::SeqCst));
             assert!(!is_interrupted());
-            set_interrupts(1);
-            assert!(is_interrupted());
         }
         assert_eq!(interrupt_count(), 0);
         assert!(!is_interrupted());
         assert!(!ARMED.load(Ordering::SeqCst));
     }
 
+    // The interrupt count is global to the process, and every test that
+    // reaches `poll_interrupt` reads it: one left at 1 fails them, and one at 2
+    // exits the whole test binary with 130. So no test sets it above 0: these
+    // test the thresholds through the count they are given.
+
     #[test]
-    fn poll_interrupt_returns_error_after_first_interrupt() {
-        let _lock = TEST_LOCK.lock().unwrap();
-        set_interrupts(1);
-        let err = poll_interrupt().unwrap_err();
+    fn first_interrupt_stops_the_work() {
+        assert!(!interrupted_at(0));
+        assert!(interrupted_at(1));
+        assert!(interrupted_at(2));
+        let err = interrupted_error();
         assert!(format!("{err:#}").contains("interrupted"));
     }
 
     #[test]
     fn second_interrupt_count_enables_hard_exit_path() {
-        let _lock = TEST_LOCK.lock().unwrap();
-        set_interrupts(2);
-        assert!(should_force_exit());
+        assert!(!force_exit_at(0));
+        assert!(!force_exit_at(1));
+        assert!(force_exit_at(2));
+        assert!(force_exit_at(3));
     }
 }
