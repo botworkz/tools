@@ -971,8 +971,10 @@ mod tests {
                     }
                     let trimmed = &raw[..end];
                     let chars: Vec<u16> = trimmed
-                        .chunks_exact(2)
-                        .map(|b| u16::from_be_bytes([b[0], b[1]]))
+                        .as_chunks::<2>()
+                        .0
+                        .iter()
+                        .map(|b| u16::from_be_bytes(*b))
                         .collect();
                     return Some(String::from_utf16_lossy(&chars).to_string());
                 }
