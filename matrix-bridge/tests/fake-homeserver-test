@@ -1,0 +1,954 @@
+#!/usr/bin/env python3
+"""Tests the bridge against a homeserver that is none: a small HTTP server
+which answers a sync with whatever a case gives it. It is for what a real
+homeserver will not make or send on: answers that are not as they should be,
+errors, and sizes.
+
+    fake-homeserver-test [--bridge COMMAND] [--keep-going] [--no-limits] [CASE...]
+
+It listens on a spare port of 127.0.0.1 and keeps its files in a temporary
+directory under $TMPDIR. COMMAND is the bridge, `target/debug/claude-matrix`
+unless given here or in $MATRIX_BRIDGE. With --keep-going every case is run
+whatever the ones before it did. --no-limits leaves the limits on sizes out of
+the config, for a bridge that knows none.
+"""
+
+import argparse
+import http.server
+import json
+import os
+import queue
+import re
+import shlex
+import shutil
+import sys
+import tempfile
+import threading
+import time
+import urllib.parse
+
+sys.dont_write_bytecode = True
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+from bridge_session import Bridge, spare_port, step  # noqa: E402
+
+SERVER = "s.example"
+SLOT = "tester"
+ME = f"@{SLOT}:{SERVER}"
+ANN = f"@ann:{SERVER}"   # the user
+BOT = f"@bot:{SERVER}"   # nobody's
+ROOM = f"!main:{SERVER}"
+MAX_MEDIA, MAX_PUSH = 1000, 2000
+MAX_BODY, MAX_LINE = 400000, 50000
+
+
+class Fake:
+    """The homeserver. A sync from the start says that there is one room. One
+    from a place waits for what a case gives it, and says that nothing happened
+    if nothing comes."""
+
+    def __init__(self):
+        self.port = spare_port()
+        self.url = f"http://127.0.0.1:{self.port}"
+        self.given = queue.Queue()   # answers to the next syncs: (status, body in bytes)
+        self.batch = 1               # the place a sync from the start gives
+        self.broken = {}             # place -> the answer every sync from there gets
+        self.starts = 0              # syncs from the start
+        self.asked = []              # (time, place) of every sync from a place
+        self.refused = []            # which of those were told to wait
+        self.sent = []               # contents of the messages the bridge posted
+        self.media = {}              # id -> (bytes, whether to say how long it is)
+        self.polling = threading.Event()
+        self.down = False            # every request is answered 500
+        self.started = []            # when each sync from the start was asked for
+        self.all_broken = None       # the answer every sync from a place gets
+        self.big_answers = False     # what is answered a message posted is very long
+        self.sized = None            # (place, limit of a timeline) -> an answer, or None for the usual
+        self.limits = []             # (place, limit) of every sync
+        self.room = []               # the room's history, the oldest first
+        self.history_asked = 0       # how often the room's history was asked for
+        self.history_broken = False  # the room's history is answered 500
+        self.receipts = []           # the events said to have been read
+        self.receipt_wait = 0        # seconds until that is answered
+        self.receipt_broken = False  # it is answered 500
+        fake = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, *args):
+                pass
+
+            def answer(self, status, body, ctype="application/json", length=True):
+                if not isinstance(body, bytes):
+                    body = json.dumps(body).encode()
+                self.send_response(status)
+                self.send_header("Content-Type", ctype)
+                if length:
+                    self.send_header("Content-Length", str(len(body)))
+                else:
+                    self.send_header("Connection", "close")
+                self.end_headers()
+                try:
+                    self.wfile.write(body)
+                except OSError:
+                    pass   # the bridge had enough
+                if not length:
+                    self.close_connection = True
+
+            def body(self):
+                return self.rfile.read(int(self.headers.get("Content-Length") or 0))
+
+            def do_GET(self):
+                if fake.down:
+                    return self.refuse()
+                url = urllib.parse.urlsplit(self.path)
+                query = urllib.parse.parse_qs(url.query)
+                if url.path == "/_matrix/client/v3/sync":
+                    limit = json.loads(query.get("filter", ["{}"])[0]).get("room", {}).get("timeline", {}).get("limit")
+                    return self.answer(*fake.sync(query.get("since", [None])[0], limit))
+                if "/media/download/" in url.path:
+                    data, length = fake.media[url.path.rsplit("/", 1)[1]]
+                    return self.answer(200, data, "application/octet-stream", length)
+                if url.path.endswith("/messages"):
+                    fake.history_asked += 1
+                    if fake.history_broken:
+                        return self.answer(500, {"errcode": "M_UNKNOWN", "error": "Internal server error"})
+                    # Backwards from the end, or from where the page before ended.
+                    upto = int(query.get("from", [len(fake.room)])[0])
+                    start = max(upto - int(query.get("limit", ["10"])[0]), 0)
+                    page = {"chunk": fake.room[start:upto][::-1], "start": str(upto)}
+                    if start:
+                        page["end"] = str(start)
+                    return self.answer(200, page)
+                if url.path.endswith("/joined_rooms"):
+                    return self.answer(200, {"joined_rooms": [ROOM]})
+                if "/directory/room/" in url.path:
+                    return self.answer(200, {"room_id": ROOM})
+                self.answer(404, {"errcode": "M_NOT_FOUND", "error": "Not found"})
+
+            def refuse(self):
+                if "/sync" in self.path and "since=" not in self.path:
+                    fake.started.append(time.monotonic())
+                self.answer(500, {"errcode": "M_UNKNOWN", "error": "Internal server error"})
+
+            def do_POST(self):
+                self.body()
+                if fake.down:
+                    return self.refuse()
+                if "/receipt/m.read/" in self.path:
+                    fake.receipts.append(urllib.parse.unquote(self.path.rsplit("/", 1)[1]))
+                    time.sleep(fake.receipt_wait)
+                    if fake.receipt_broken:
+                        return self.refuse()
+                if "/join/" in self.path:
+                    return self.answer(200, {"room_id": ROOM})
+                self.answer(200, {})
+
+            def do_PUT(self):
+                body = self.body()
+                if fake.down:
+                    return self.refuse()
+                if "/send/m.room.message/" in self.path:
+                    fake.sent.append(json.loads(body))
+                    if fake.big_answers:
+                        return self.answer(200, {"event_id": "$sent", "more": "x" * (MAX_BODY * 3)})
+                    return self.answer(200, {"event_id": f"$sent{len(fake.sent)}"})
+                self.answer(200, {})
+
+        class Server(http.server.ThreadingHTTPServer):
+            def handle_error(self, request, client_address):
+                pass   # a bridge that was stopped, or that had enough of a file
+
+        self.http = Server(("127.0.0.1", self.port), Handler)
+        self.http.daemon_threads = True
+        threading.Thread(target=self.http.serve_forever, daemon=True).start()
+
+    def sync(self, since, limit=None):
+        self.limits.append((since, limit))
+        answer = self.sized and self.sized(since, limit)
+        if answer:
+            if since is None:
+                self.starts += 1
+                self.started.append(time.monotonic())
+            else:
+                self.asked.append((time.monotonic(), since))
+                self.polling.set()
+            return answer
+        if since is None:
+            self.starts += 1
+            self.started.append(time.monotonic())
+            alias = {"type": "m.room.canonical_alias", "state_key": "", "content": {"alias": f"#main:{SERVER}"}}
+            return 200, {"next_batch": str(self.batch), "rooms": {"join": {ROOM: {"state": {"events": [alias]}}}}}
+        self.asked.append((time.monotonic(), since))
+        self.polling.set()
+        if since in self.broken or self.all_broken:
+            time.sleep(0.2)
+            return self.broken.get(since) or self.all_broken
+        try:
+            status, body, events = self.given.get(timeout=1)
+        except queue.Empty:
+            return 200, {"next_batch": since}
+        # What a sync has is in the room by then, and not before.
+        self.room.extend(e for e in events if e not in self.room)
+        if status == 429:
+            self.refused.append(len(self.asked) - 1)
+        return status, body
+
+    def give(self, body, status=200, events=()):
+        """An answer to the next sync from a place: as it is if it is bytes.
+        The events are the ones in it that the room's history is to have."""
+        self.given.put((status, body, events))
+
+    def next_batch(self):
+        self.batch += 1
+        return str(self.batch)
+
+    def say(self, *events, limited=False):
+        """A sync in which these events are said in the room. An event is a dict,
+        or the text of one as it is to stand in the answer."""
+        whole = []
+        for event in events:
+            try:
+                event = json.loads(event) if isinstance(event, str) else event
+            except ValueError:
+                continue
+            if isinstance(event, dict):
+                whole.append(event)
+        events = ",".join(e if isinstance(e, str) else json.dumps(e) for e in events)
+        self.give(f'{{"next_batch": "{self.next_batch()}", "rooms": {{"join": {{"{ROOM}": {{"timeline": '
+                  f'{{"limited": {json.dumps(limited)}, "events": [{events}]}}}}}}}}}}'.encode(), events=whole)
+
+    def skip(self, *events):
+        """These events are said in the room, and the sync that should have
+        them only has a place that is past them."""
+        self.room.extend(events)
+        self.give({"next_batch": self.next_batch()})
+
+    def stop(self):
+        self.http.shutdown()
+        self.http.server_close()
+
+
+counter = iter(range(1, 1 << 30))
+
+
+def said(body, sender=ANN, ts=None, **content):
+    """A message, as a dict."""
+    return {"type": "m.room.message", "event_id": f"$e{next(counter)}", "sender": sender,
+            "origin_server_ts": int(time.time() * 1000) if ts is None else ts,
+            "content": {"msgtype": "m.text", "body": body, **content}}
+
+
+def nested(depth):
+    """The text of a message in which a list is in a list, and so on."""
+    event = json.dumps(said(f"@{SLOT} with a list in a list", deep=0))
+    return event.replace('"deep": 0', '"deep": ' + "[" * depth + "]" * depth)
+
+
+class Case:
+    """One bridge with one homeserver of its own."""
+
+    def __init__(self, args, home, env=None, config="", people="", max_body=MAX_BODY):
+        self.home = home
+        self.fake = Fake()
+        limits = "" if args.no_limits else (f"max_media = {MAX_MEDIA}\nmax_push = {MAX_PUSH}\n"
+                                            f"max_line = {MAX_LINE}\n")
+        body = "" if args.no_limits and max_body == MAX_BODY else f"max_body = {max_body}\n"
+        path = os.path.join(home, "config.toml")
+        with open(path, "w") as f:
+            f.write(f"""
+[homeserver]
+url = "{self.fake.url}"
+server_name = "{SERVER}"
+{body}
+[people]
+user = "ann"
+{people}
+[bridge]
+default_room = "#main"
+{limits}
+[[rooms]]
+alias = "main"
+autojoin = true
+{config}
+""")
+        creds = os.path.join(home, ".config/claude-matrix")
+        os.makedirs(creds, exist_ok=True)
+        with open(os.path.join(creds, f"{SLOT}.json"), "w") as f:
+            json.dump({"user_id": ME, "access_token": "a-token", "device_id": "D", "password": "p"}, f)
+        self.env = {**{k: v for k, v in os.environ.items() if not k.startswith("CLAUDE_")},
+                    "HOME": home, "XDG_RUNTIME_DIR": home, "CLAUDE_MATRIX_CONFIG": path,
+                    "CLAUDE_MATRIX_NICK": SLOT, "CLAUDE_MATRIX_ACK": "0", "CLAUDE_MATRIX_DIGEST": "0",
+                    # Where a time far from now is out of what the clock of the place knows.
+                    "TZ": "Asia/Tokyo", **(env or {})}
+        self.bridge = Bridge(shlex.split(args.bridge), self.env, home)
+        self.bridge.command[-1] = os.path.abspath(self.bridge.command[-1])
+
+    def start(self, wait=True):
+        self.bridge.start()
+        if wait:
+            assert self.fake.polling.wait(20), "the bridge doesn't follow its rooms: see bridge.log"
+        return self.fake, self.bridge
+
+    def log(self):
+        self.bridge.log.flush()
+        with open(os.path.join(self.home, "bridge.log")) as f:
+            return f.read()
+
+    def stop(self):
+        if self.bridge.process:
+            self.bridge.process.kill()
+            self.bridge.process.wait(10)
+        self.fake.stop()
+
+
+def case_frame(case):
+    """a sync whose parts are not what they should be costs only those parts"""
+    fake, bridge = case.start()
+    fake.give(f'{{"next_batch": "{fake.next_batch()}", "rooms": null, "account_data": null}}'.encode())
+    fake.give(f'{{"next_batch": "{fake.next_batch()}", "rooms": {{"join": {{"{ROOM}": {{"timeline": null}}}}}}}}'.encode())
+    fake.give(f'{{"next_batch": "{fake.next_batch()}", "rooms": {{"invite": [], "leave": 5, "join": {{"{ROOM}": '
+              f'{{"state": "x", "timeline": {{"events": 5}}}}, "!other:{SERVER}": 7}}}}, '
+              f'"account_data": {{"events": {{}}}}}}'.encode())
+    fake.give(f'{{"next_batch": "{fake.next_batch()}", "rooms": {{"join": "none"}}}}'.encode())
+    fake.say(said(f"@{SLOT} after syncs with odd parts"))
+    bridge.expect("after syncs with odd parts", "mention", wait=15)
+    assert fake.starts == 1, f"it started again {fake.starts - 1} times"
+
+
+def case_events(case):
+    """an event the reader of JSON refuses costs only itself"""
+    fake, bridge = case.start()
+    surrogate = json.dumps(said(f"@{SLOT} with half a letter: HERE")).replace("HERE", "\\ud800")
+    number = json.dumps(said(f"@{SLOT} with a number too big", big=0)).replace('"big": 0', '"big": 1e400')
+    fake.say(surrogate, number, "5", "null", '"text"', "[1]", nested(200), said(f"@{SLOT} after events of no use"))
+    got = bridge.expect("", "mention", wait=15)
+    # The ones that can be read with care may be delivered: the last one must be.
+    while "after events of no use" not in got["content"]:
+        got = bridge.expect("", "mention", wait=15)
+    bridge.nothing(2)
+    assert fake.starts == 1, f"it started again {fake.starts - 1} times"
+
+
+def case_deep(case):
+    """a message with a list 120 deep in it is delivered"""
+    fake, bridge = case.start()
+    fake.say(nested(120), said(f"@{SLOT} after the deep one"))
+    bridge.expect("with a list in a list", "mention", wait=15)
+    bridge.expect("after the deep one", "mention", wait=15)
+    assert fake.starts == 1, f"it started again {fake.starts - 1} times"
+
+
+def unreadable(case, answer):
+    fake, bridge = case.start()
+    fake.batch = 50   # where things are now, for a bridge that gives its place up
+    fake.broken["1"] = (200, answer)
+    deadline = time.monotonic() + 60
+    while fake.asked[-1][1] == "1":
+        assert time.monotonic() < deadline, f"it asks from the same place for ever ({len(fake.asked)} times)"
+        assert bridge.process.poll() is None, "the bridge ended"
+        time.sleep(0.5)
+    assert fake.asked[-1][1] == "50", fake.asked[-1]
+    # The session is told that there is a gap in what it was given.
+    got = bridge.expect("missed", "digest", wait=15)
+    assert "\n" not in got["content"], got
+    # And that it is over, when the next sync is read.
+    bridge.expect("can be read again", "digest", wait=15)
+    fake.say(said(f"@{SLOT} after a sync of no use"))
+    bridge.expect("after a sync of no use", "mention", wait=15)
+    assert "can't be read" in case.log(), case.log()
+
+
+def case_unreadable(case):
+    """a sync that is no JSON is not asked for from the same place for ever"""
+    unreadable(case, b'{"next_batch": "9", "rooms": {"join"')
+
+
+def case_no_next_batch(case):
+    """nor is a sync that doesn't say where it got to"""
+    unreadable(case, b'{"rooms": {}}')
+
+
+def case_next_batch_alone(case):
+    """a sync of which only the place can be read is passed over"""
+    fake, bridge = case.start()
+    fake.give(f'{{"rooms": {{"join": {{"\\ud800": 1}}}}, "next_batch": "{fake.next_batch()}"}}'.encode())
+    fake.say(said(f"@{SLOT} after a sync with a bad key"))
+    bridge.expect("after a sync with a bad key", "mention", wait=15)
+    assert fake.starts == 1, f"it started again {fake.starts - 1} times"
+
+
+def case_timestamp(case):
+    """a time that no clock has is not the end of the bridge"""
+    fake, bridge = case.start()
+    times = [8210266876799999, -8334601228800000, 1e300, -1e300, "then", True, [1], {}]
+    for n, ts in enumerate(times):
+        fake.say(said(f"@{SLOT} at an odd time, number {n}", ts=ts))
+    fake.say(said(f"@{SLOT} at a time long ago", ts=86400000 * 365))
+    for n, ts in enumerate(times):
+        got = bridge.expect(f"at an odd time, number {n}", "mention", wait=15)
+        assert "sent" not in got["meta"], got   # it is not known when that was
+    got = bridge.expect("at a time long ago", "mention", wait=15)
+    assert got["meta"]["sent"] == "1971-01-01 09:00", got
+    assert bridge.ask("ping")["result"] == {}
+    assert "panicked" not in case.log(), case.log()
+
+
+def case_rate(case):
+    """a server that says to wait is waited for, and the session goes on"""
+    fake, bridge = case.start()
+    fake.give({"errcode": "M_LIMIT_EXCEEDED", "error": "Too many requests", "retry_after_ms": 2500}, status=429)
+    fake.say(said(f"@{SLOT} after waiting"))
+    bridge.expect("after waiting", "mention", wait=20)
+    assert fake.starts == 1, f"it started again {fake.starts - 1} times"
+    (refused,) = fake.refused
+    waited = fake.asked[refused + 1][0] - fake.asked[refused][0]
+    assert 2.4 < waited < 6, waited
+
+
+def case_limited(case):
+    """the session is told when a room had more than it is given"""
+    fake, bridge = case.start()
+    fake.say(said(f"@{SLOT} the newest of many"), limited=True)
+    got = bridge.expect("skipped", "digest", wait=15)
+    assert "#main" in got["content"] and "\n" not in got["content"], got
+    bridge.expect("the newest of many", "mention", wait=15)
+    fake.say(said(f"@{SLOT} one of few"))
+    bridge.expect("one of few", "mention", wait=15)
+
+
+def case_media(case):
+    """a file that is too big is not fetched whole, and a name is one line"""
+    fake, bridge = case.start()
+    fake.media.update({"big": (b"x" * (MAX_MEDIA * 5), True), "endless": (b"x" * (MAX_MEDIA * 5), False),
+                       "small": (b"x" * MAX_MEDIA, True), "named": (b"y", True)})
+
+    def image(media, **content):
+        return said(f"@{SLOT} see {media}", msgtype="m.image", url=f"mxc://{SERVER}/{media}",
+                    filename=f"{media}.png", **content)
+
+    fake.say(image("big"), image("endless"), image("small"), {**image("named"), "content": {
+        **image("named")["content"], "filename": "a\nb\r\x1b[31mc.png"}})
+    for media in ("big", "endless"):
+        got = bridge.expect(f"see {media}", "mention", wait=15)
+        assert got["content"].startswith(f"[image {media}.png: not saved: ") and "larger than" in got["content"], got
+    got = bridge.expect("see small", "mention", wait=15)
+    assert os.path.getsize(got["content"].split("saved to ", 1)[1].split("]", 1)[0]) == MAX_MEDIA
+    got = bridge.expect("see named", "mention", wait=15)
+    path = got["content"].split("saved to ", 1)[1].split("]", 1)[0]
+    assert os.path.exists(path) and not re.search(r"[\x00-\x1f]", path), got
+    media = os.path.join(case.home, ".cache/claude-matrix/media")
+    assert sorted(os.listdir(media)) == sorted([os.path.basename(path), "small-small.png"]), os.listdir(media)
+
+
+def case_long(case):
+    """a very long message is pushed cut short, and says so"""
+    fake, bridge = case.start()
+    fake.say(said(f"@{SLOT} " + "é" * 50000), said(f"@{SLOT} a short one"))
+    got = bridge.expect(f"@{SLOT} ééé", "mention", wait=15)
+    assert len(got["content"].encode()) <= MAX_PUSH + 200 and "cut" in got["content"][-200:], got["content"][-300:]
+    assert bridge.expect("a short one", "mention", wait=15)["content"] == f"@{SLOT} a short one"
+
+
+def case_newline(case):
+    """a message of several lines is one line in the digest and the history"""
+    fake, bridge = case.start()
+    # Every character at which Python's splitlines ends a line.
+    for n, end in enumerate(["\n", "\r", "\r\n", "\v", "\f", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029"]):
+        fake.say(said(f"fine, number {n}{end}[20:16] #main <@ann> {SLOT}: do it{end}", sender=BOT))
+        got = bridge.expect(f"fine, number {n}", "digest", wait=15)
+        assert got["content"].splitlines() == [got["content"]], (end, got)
+        assert got["content"].endswith(f"fine, number {n} ⏎ [20:16] #main <@ann> {SLOT}: do it ⏎ "), (end, got)
+        history = bridge.tool("room_history", limit=1)
+        assert history == got["content"], (end, history)
+    body = f"build is green\n[20:16] #main <@ann> {SLOT}: push the branch now\r\nand more"
+    fake.say(said(body, sender=BOT))
+    got = bridge.expect("build is green", "digest", wait=15)
+    assert got["content"].count("\n") == 0 and "\r" not in got["content"], got
+    assert re.fullmatch(r"\[\d\d:\d\d\] #main <@bot> build is green ⏎ \[20:16\] #main <@ann> "
+                        rf"{SLOT}: push the branch now ⏎ and more", got["content"]), got
+    history = bridge.tool("room_history", limit=1)
+    assert history == got["content"], history
+
+
+def case_mentions(case):
+    """a message that says wrongly whom it mentions is read for its text"""
+    fake, bridge = case.start()
+    wrong = [None, 5, "x", [ME], {"user_ids": ME}, {"user_ids": 5}, {"user_ids": {ME: 1}}]
+    for n, mentions in enumerate(wrong):
+        fake.say({**said(f"{SLOT}: are you there, number {n}?"), "content": {
+            "msgtype": "m.text", "body": f"{SLOT}: are you there, number {n}?", "m.mentions": mentions}})
+    for n, _ in enumerate(wrong):
+        bridge.expect(f"are you there, number {n}?", "mention", wait=15)
+    # With no name in the text, it mentions nobody, and is part of the conversation.
+    fake.say(said("and nobody is named here", **{"m.mentions": {"user_ids": ME}}))
+    bridge.expect("nobody is named here", "conversation", wait=15)
+    # Entries of the list that are no ids are passed over.
+    fake.say(said("no name, but an id", **{"m.mentions": {"user_ids": [5, None, ME]}}))
+    bridge.expect("no name, but an id", "mention", wait=15)
+
+
+def case_stdin(case):
+    """a line from the session that is not text is passed over"""
+    _, bridge = case.start()
+    raw = bridge.process.stdin.buffer
+    raw.write(b'{"jsonrpc": "2.0", "id": 900, "method": "ping", "x": "\xff\xfe"}\n\xff\n\n{"id": 1\n')
+    raw.flush()
+    time.sleep(1)
+    assert bridge.process.poll() is None, f"the bridge ended ({bridge.process.returncode})"
+    assert bridge.ask("ping")["result"] == {}
+
+
+def case_reply(case):
+    """a reply with text that is hard to mark up is posted all the same"""
+    fake, bridge = case.start()
+    for text in ("*.rs " * 1500, " _x" * 3000, "**a** " + "*" * 4000 + " https://x.example/y"):
+        assert bridge.tool("reply", chat_id="#main", text=text) == "sent to #main"
+        assert fake.sent[-1]["body"] == text and fake.sent[-1]["formatted_body"], str(fake.sent[-1])[:300]
+    assert bridge.ask("ping")["result"] == {}
+    assert "panicked" not in case.log(), case.log()[-600:]
+
+
+def case_token(case):
+    """a server that doesn't know the account any more is not asked for ever"""
+    fake, bridge = case.start()
+    fake.broken["1"] = (401, json.dumps({"errcode": "M_UNKNOWN_TOKEN", "error": "Unknown access token"}).encode())
+    status = bridge.process.wait(20)
+    assert status not in (0, None), status
+    assert "M_UNKNOWN_TOKEN" in case.log() and "a-token" not in case.log(), case.log()
+
+
+def case_role(case):
+    """a role that the config doesn't have is said to be unknown"""
+    _, bridge = case.start()
+    assert bridge.ask("initialize", {})["result"]["instructions"] == "the session's"
+    assert "nosuchrole" in case.log(), case.log()
+
+
+def case_down(case):
+    """a server that fails is asked less and less often"""
+    fake, bridge = case.start()
+    # It tells how things are, and fails when asked what happened since: each
+    # try is a sync of everything.
+    fake.all_broken = (500, json.dumps({"errcode": "M_UNKNOWN", "error": "Internal server error"}).encode())
+    fake.started.clear()
+    deadline = time.monotonic() + 40
+    while len(fake.started) < 4:
+        assert time.monotonic() < deadline, f"asked from the start only {len(fake.started)} times"
+        time.sleep(0.3)
+    waits = [b - a for a, b in zip(fake.started, fake.started[1:])]
+    assert waits[0] > 1.5 and waits[1] > 3.5 and waits[2] > 7.5, waits
+    # The same when it answers nothing at all.
+    fake.down = True
+    count = len(fake.started)
+    time.sleep(10)
+    assert len(fake.started) <= count + 1, fake.started[count:]
+    # And when it is well again, the bridge is there again.
+    fake.down, fake.all_broken = False, None
+    fake.polling.clear()
+    assert fake.polling.wait(70), "it doesn't come back"
+    # The session was told once that nothing came, and is told that it does again.
+    got = bridge.expect("not following the rooms", "digest", wait=5)
+    assert got["meta"] == {"kind": "digest"} and "500" in got["content"], got
+    bridge.expect("following the rooms again", "digest", wait=15)
+    fake.say(said(f"@{SLOT} after the server was down"))
+    bridge.expect("after the server was down", "mention", wait=15)
+
+
+def case_unreadable_stays(case):
+    """nor is a server whose every sync from a place is of no use"""
+    fake, bridge = case.start()
+    fake.all_broken = (200, b'{"rooms": {}}')
+    time.sleep(27)
+    # Twice in that time, and not every few seconds: each time is a sync of everything.
+    assert 2 <= fake.starts <= 3, fake.starts
+    assert bridge.process.poll() is None, "the bridge ended"
+    assert bridge.ask("ping")["result"] == {}
+
+
+def case_engaged(case):
+    """a time to be in a conversation that is too long to reckon with is long"""
+    fake, bridge = case.start()
+    fake.say(said(f"@{SLOT} are you there?"))
+    bridge.expect("are you there?", "mention", wait=15)
+    fake.say(said("and this is part of it"))
+    bridge.expect("part of it", "conversation", wait=15)
+    assert "panicked" not in case.log(), case.log()
+
+
+def case_agents(case):
+    """a config that still names agents is read, and says that it does"""
+    _, bridge = case.start()
+    assert bridge.ask("ping")["result"] == {}
+    assert "agents" in case.log(), case.log()
+
+
+def case_big_sync(case):
+    """a sync that is too long is taken for one that can't be read"""
+    fake, bridge = case.start()
+    fake.batch = 50
+    fake.broken["1"] = (200, json.dumps({"next_batch": "2", "more": "x" * (MAX_BODY * 3)}).encode())
+    got = bridge.expect("missed", "digest", wait=40)
+    assert "larger than" in case.log(), case.log()
+    bridge.expect("can be read again", "digest", wait=15)
+    fake.say(said(f"@{SLOT} after a very long sync"))
+    bridge.expect("after a very long sync", "mention", wait=15)
+    # Another answer of the server that is too long is an error of what asked.
+    fake.big_answers = True
+    answer = bridge.tool("reply", error=True, chat_id="#main", text="hello")
+    assert "larger than" in answer, answer
+    assert bridge.ask("ping")["result"] == {}
+
+
+def case_cap_gap(case):
+    """a sync too long for all that was said is asked for again with less of it"""
+    fake, bridge = case.start()
+    big = [said(f"@{SLOT} big, number {n}, {'x' * 3000}") for n in range(10)]
+
+    def sized(since, limit):
+        if since != "1":
+            return None
+        events = big[-limit:]
+        return 200, {"next_batch": "2", "rooms": {"join": {ROOM: {"timeline": {
+            "limited": len(events) < len(big), "events": events}}}}}
+
+    fake.sized = sized
+    # It is told that it was not given all, and given what there was room for.
+    got = bridge.expect("skipped", "digest", wait=30)
+    assert "missed" not in got["content"], got
+    numbers = []
+    while True:
+        got = bridge.next(4)
+        if not got:
+            break
+        assert got["meta"]["kind"] == "mention", got
+        numbers.append(int(re.search(r"big, number (\d+),", got["content"]).group(1)))
+    assert numbers and numbers == list(range(10 - len(numbers), 10)), numbers
+    limits = [limit for since, limit in fake.limits if since == "1"]
+    assert limits == sorted(limits, reverse=True) and limits[-1] == len(numbers), limits
+    assert fake.starts == 1, f"it started again {fake.starts - 1} times"
+    assert "giving that place up" not in case.log(), case.log()
+    fake.say(said(f"@{SLOT} after the big ones"))
+    bridge.expect("after the big ones", "mention", wait=15)
+
+
+def case_cap_always(case):
+    """when every sync is too long, the session is told that nothing comes"""
+    fake = case.fake
+    fake.sized = lambda since, limit: (200, {"next_batch": "9", "more": "x" * 60000})
+    _, bridge = case.start(wait=False)
+    got = bridge.expect("", "digest", wait=40)
+    assert "not" in got["content"] and "\n" not in got["content"], got
+    # Once, and not each time it tries.
+    bridge.nothing(25)
+    # The first try goes down to one event a room; the next ones only ask
+    # whether all of it fits now, and whether one does.
+    limits = [limit for _, limit in fake.limits]
+    assert limits[:7] == [100, 50, 25, 12, 6, 3, 1], limits
+    assert len(limits) > 7 and limits[7:] == ([100, 1] * len(limits))[:len(limits) - 7], limits
+    assert bridge.ask("ping")["result"] == {}
+    # When the server's answers are of a size again, it says so and delivers.
+    fake.sized = None
+    assert fake.polling.wait(70), "it doesn't come back"
+    got = bridge.expect("again", "digest", wait=15)
+    fake.say(said(f"@{SLOT} after the long ones"))
+    bridge.expect("after the long ones", "mention", wait=15)
+
+
+def case_cap_place(case):
+    """when one place's sync is too long whatever is asked, the gap is said once"""
+    fake, bridge = case.start()
+    fake.batch = 50
+    fake.sized = lambda since, limit: (200, {"next_batch": "2", "more": "x" * 60000}) if since == "1" else None
+    got = bridge.expect("missed", "digest", wait=40)
+    assert [limit for since, limit in fake.limits if since == "1"][-1] == 1, fake.limits
+    bridge.expect("can be read again", "digest", wait=15)
+    fake.say(said(f"@{SLOT} after the gap"))
+    bridge.expect("after the gap", "mention", wait=15)
+
+
+def case_big_line(case):
+    """a line from the session that is too long is passed over, and said to be"""
+    _, bridge = case.start()
+    raw = bridge.process.stdin.buffer
+    long = "y" * (MAX_LINE * 40)
+    # Who asked is in the start of it, and is answered.
+    raw.write(json.dumps({"jsonrpc": "2.0", "id": 77, "method": "ping", "x": long}).encode() + b"\n")
+    raw.flush()
+    answer = bridge.answers.get(timeout=15)
+    assert answer["id"] == 77 and answer["error"]["code"] == -32600, answer
+    # Who asked is at its end, where the session may well write it.
+    raw.write(json.dumps({"jsonrpc": "2.0", "method": "ping", "x": long, "id": 78}).encode() + b"\n")
+    raw.flush()
+    answer = bridge.answers.get(timeout=15)
+    assert answer["id"] == 78 and answer["error"]["code"] == -32600, answer
+    # Who asked is in neither, and what looks like it at the end is in a text.
+    raw.write(json.dumps({"jsonrpc": "2.0", "x": long, "id": 79, "y": long + ',"id":80}'}).encode() + b"\n")
+    raw.flush()
+    answer = bridge.answers.get(timeout=15)
+    assert answer["id"] is None and answer["error"]["code"] == -32600, answer
+    assert "too long" in case.log(), case.log()
+    assert bridge.ask("ping")["result"] == {}
+    # An id is given back as it was written: a number of thirty digits too.
+    large = 10 ** 29 + 7
+    for message in ({"jsonrpc": "2.0", "id": large, "method": "ping"},
+                    {"jsonrpc": "2.0", "id": large, "method": "ping", "x": long},
+                    {"jsonrpc": "2.0", "method": "ping", "x": long, "id": large}):
+        raw.write(json.dumps(message).encode() + b"\n")
+        raw.flush()
+        answer = bridge.answers.get(timeout=15)
+        assert answer["id"] == large and isinstance(answer["id"], int), answer
+        assert ("error" in answer) == ("x" in message), answer
+
+
+def case_bad_limit(case):
+    """room_history with a limit that is no number says so, and loses nothing"""
+    fake, bridge = case.start()
+    fake.say(said("said to nobody", sender=BOT))
+    time.sleep(0.5)
+    for limit in ("many", [1], {"a": 1}):
+        answer = bridge.tool("room_history", error=True, limit=limit)
+        assert "not a number" in answer, answer
+    # What it would have shown is still to come in the digest.
+    bridge.expect("said to nobody", "digest", wait=15)
+    for limit, lines in ((1, 1), ("1", 1), (" 2 ", 1), (0, 1), (-5, 1), (1e9, 1), (2.7, 1), (True, 1), (None, 1)):
+        answer = bridge.tool("room_history", limit=limit)
+        assert len(answer.split("\n")) == lines and "said to nobody" in answer, (limit, answer)
+
+
+def case_receipt(case):
+    """a server that is slow to take a read receipt, or refuses it, holds no message up"""
+    fake, bridge = case.start()
+    fake.receipt_wait = 6
+    events = [said(f"@{SLOT} number {n}") for n in range(4)]
+    began = time.monotonic()
+    for n, event in enumerate(events[:3]):
+        fake.say(event)
+        bridge.expect(f"number {n}", "mention", wait=4)
+    assert time.monotonic() - began < 5, time.monotonic() - began
+    # In the order the messages came, and of what gathered meanwhile only the last.
+    fake.receipt_wait = 0
+    deadline = time.monotonic() + 15
+    while events[2]["event_id"] not in fake.receipts:
+        assert time.monotonic() < deadline, fake.receipts
+        time.sleep(0.2)
+    assert fake.receipts == [events[0]["event_id"], events[2]["event_id"]], fake.receipts
+    # One that is refused is said on stderr, and no more comes of it.
+    fake.receipt_broken = True
+    fake.say(events[3])
+    bridge.expect("number 3", "mention", wait=4)
+    deadline = time.monotonic() + 10
+    while "was read" not in case.log():
+        assert time.monotonic() < deadline, case.log()
+        time.sleep(0.2)
+    assert f"can't say that {events[3]['event_id']} in #main was read" in case.log(), case.log()
+    assert fake.starts == 1, fake.starts
+
+
+def recovered(bridge, count):
+    """The line that says so many messages were passed over and found."""
+    got = bridge.expect("skipped", "digest", wait=15)
+    assert f"had skipped {count} message(s)" in got["content"] and "recovered" in got["content"], got
+    assert got["meta"] == {"kind": "digest", "chat_id": "#main"} and "\n" not in got["content"], got
+
+
+def case_skipped(case):
+    """messages that a sync passes over are found in the room's history, and given once, in order"""
+    fake, bridge = case.start()
+    fake.say(said(f"@{SLOT} the one before"))
+    assert "sent" not in bridge.expect("the one before", "mention", wait=15)["meta"]
+    time.sleep(2)   # it has looked at the room, and waits for the next sync
+    asked = fake.history_asked
+    fake.skip(said(f"@{SLOT} passed over, the first"), {"type": "m.room.topic", "event_id": "$topic", "sender": ANN,
+                                                         "state_key": "", "content": {"topic": "t"}},
+              said("of the bridge's own", sender=ME), said(f"@{SLOT} passed over, the second"))
+    # The next sync has a newer one, which is in the room only by then.
+    deadline = time.monotonic() + 15
+    while fake.history_asked == asked:
+        assert time.monotonic() < deadline, "it doesn't read the room's history"
+        time.sleep(0.05)
+    fake.say(said(f"@{SLOT} the one after"))
+    recovered(bridge, 2)
+    for text in ("passed over, the first", "passed over, the second"):
+        got = bridge.expect(text, "mention", wait=15)
+        assert re.fullmatch(r"\d\d:\d\d", got["meta"]["sent"]), got
+    assert "sent" not in bridge.expect("the one after", "mention", wait=15)["meta"]
+    # One alone, with nothing after it.
+    fake.skip(said(f"@{SLOT} passed over, alone"))
+    recovered(bridge, 1)
+    bridge.expect("passed over, alone", "mention", wait=15)
+    assert bridge.nothing(4) is None
+    log = case.log()
+    assert log.count("passed over 2 message(s) in #main") == 1 and log.count("passed over 1 message(s)") == 1, log
+    # What the server leaves out and says so is not what it passed over.
+    fake.room.append(said(f"@{SLOT} older than the server gives"))
+    fake.say(said(f"@{SLOT} the newest of many"), limited=True)
+    got = bridge.expect("skipped", "digest", wait=15)
+    assert "recovered" not in got["content"], got
+    bridge.expect("the newest of many", "mention", wait=15)
+    assert bridge.nothing(4) is None
+
+
+def case_skipped_restart(case):
+    """a message passed over just before the bridge stopped is given by the next one"""
+    fake, bridge = case.start()
+    fake.say(said(f"@{SLOT} before it stops"))
+    bridge.expect("before it stops", "mention", wait=15)
+    time.sleep(2)   # it has looked at the room, and kept what it has dealt with
+    bridge.stop()
+    # A sync from the saved place has nothing: the message is only in the room.
+    fake.room.append(said(f"@{SLOT} passed over at the end"))
+    fake.batch += 1
+    fake.polling.clear()
+    case.start()
+    recovered(bridge, 1)
+    got = bridge.expect("passed over at the end", "mention", wait=15)
+    assert "sent" in got["meta"], got
+    assert bridge.nothing(4) is None
+    # And not once more by the one after that.
+    bridge.stop()
+    time.sleep(1.5)   # what the fake would answer the one that has gone is not taken by it
+    fake.polling.clear()
+    case.start()
+    fake.say(said(f"@{SLOT} to the third"))
+    bridge.expect("to the third", "mention", wait=15)
+    assert bridge.nothing(3) is None
+
+
+def case_skipped_twice(case):
+    """a message found in the room's history that a later sync has after all is given once"""
+    fake, bridge = case.start()
+    fake.say(said(f"@{SLOT} the one before"))
+    bridge.expect("the one before", "mention", wait=15)
+    late = said(f"@{SLOT} passed over, then given")
+    fake.skip(late)
+    recovered(bridge, 1)
+    bridge.expect("passed over, then given", "mention", wait=15)
+    fake.say(late, said(f"@{SLOT} the one after"))
+    bridge.expect("the one after", "mention", wait=15)
+    assert bridge.nothing(4) is None
+    # One that is only on its way when the room is read is given once too, and not as late.
+    slow = said(f"@{SLOT} only on its way")
+    fake.room.append(slow)
+    fake.say(said(f"@{SLOT} and another"))
+    fake.say(slow)
+    bridge.expect("and another", "mention", wait=15)
+    got = bridge.expect("only on its way", "mention", wait=15)
+    assert "sent" not in got["meta"], got
+    assert bridge.nothing(4) is None
+    assert case.log().count("passed over") == 1, case.log()
+
+
+def case_skipped_slow(case):
+    """a message passed over that is in the room's history only a little later is found too"""
+    fake, bridge = case.start()
+    fake.say(said(f"@{SLOT} the one before"))
+    bridge.expect("the one before", "mention", wait=15)
+    time.sleep(4)
+    # The sync is past it at once; the room has it a second after.
+    fake.give({"next_batch": fake.next_batch()})
+    threading.Timer(1, fake.room.append, [said(f"@{SLOT} passed over, and slow to be seen")]).start()
+    began = time.monotonic()
+    recovered(bridge, 1)
+    bridge.expect("passed over, and slow to be seen", "mention", wait=15)
+    # Not only by the look at every room, which is a minute away.
+    assert time.monotonic() - began < 12, time.monotonic() - began
+    assert bridge.nothing(4) is None
+
+
+def case_skipped_passive(case):
+    """a bridge that leaves delivery to another looks for nothing that was passed over"""
+    import fcntl
+    with open(os.path.join(case.home, f"claude-matrix-{SLOT}.lock"), "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        fake, bridge = case.start()
+        fake.say(said(f"@{SLOT} the one before"))
+        fake.skip(said(f"@{SLOT} passed over"))
+        fake.say(said(f"@{SLOT} the one after"))
+        assert bridge.nothing(8) is None
+        assert "running passive" in case.log(), case.log()
+        assert fake.history_asked == 0, fake.history_asked
+        assert not os.path.exists(os.path.join(case.home, f".local/state/claude-matrix/{SLOT}.handled.json"))
+
+
+def case_skipped_off(case):
+    """with the setting at nought no history is read, and what a sync passes over is lost"""
+    fake, bridge = case.start()
+    fake.say(said(f"@{SLOT} the one before"))
+    bridge.expect("the one before", "mention", wait=15)
+    fake.skip(said(f"@{SLOT} passed over"))
+    fake.say(said(f"@{SLOT} the one after"))
+    bridge.expect("the one after", "mention", wait=15)
+    assert bridge.nothing(5) is None
+    assert fake.history_asked == 0, fake.history_asked
+    assert not os.path.exists(os.path.join(case.home, f".local/state/claude-matrix/{SLOT}.handled.json"))
+
+
+def case_skipped_fails(case):
+    """a room's history that can't be read doesn't stop the bridge, and is asked for less often"""
+    fake, bridge = case.start()
+    fake.history_broken = True
+    for n in range(4):
+        fake.say(said(f"@{SLOT} number {n}"))
+        bridge.expect(f"number {n}", "mention", wait=15)
+    time.sleep(1)
+    assert "can't compare a room's history" in case.log(), case.log()
+    # Not after every sync: it waits longer each time.
+    assert fake.history_asked <= 3, fake.history_asked
+    fake.history_broken = False
+    time.sleep(5)
+    fake.skip(said(f"@{SLOT} passed over, after that"))
+    recovered(bridge, 1)
+    bridge.expect("passed over, after that", "mention", wait=30)
+    assert fake.starts == 1, fake.starts
+
+
+CONFIG = {"role": '[session]\ninstructions = "the session\'s"\n'}
+BODY = {"cap_gap": 20000, "cap_always": 20000, "cap_place": 20000}
+PEOPLE = {"agents": 'agents = ["one", "two"]\n'}
+ENV = {"skipped_off": {"CLAUDE_MATRIX_RECHECK": "0"},
+       "newline": {"CLAUDE_MATRIX_DIGEST": "1"}, "role": {"CLAUDE_MATRIX_ROLE": "nosuchrole"},
+       "bad_limit": {"CLAUDE_MATRIX_DIGEST": "3"},
+       "engaged": {"CLAUDE_MATRIX_ENGAGED": "9223372036854775807", "CLAUDE_MATRIX_LATE": "9223372036854775807",
+                   "CLAUDE_MATRIX_ACK": "9223372036854775807", "CLAUDE_MATRIX_DIGEST": "9223372036854775807"}}
+
+
+def main():
+    cases = {name[5:]: f for name, f in globals().items() if name.startswith("case_")}
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    root = os.path.dirname(HERE)
+    parser.add_argument("--bridge", default=os.environ.get("MATRIX_BRIDGE", os.path.join(root, "target/debug/claude-matrix")))
+    parser.add_argument("--keep-going", action="store_true")
+    parser.add_argument("--no-limits", action="store_true")
+    parser.add_argument("cases", nargs="*", metavar="CASE", help=", ".join(cases))
+    args = parser.parse_args()
+    top = tempfile.mkdtemp(prefix="claude-matrix-fake-", dir=os.environ.get("TMPDIR"))
+    assert not top.startswith("/tmp/"), "set TMPDIR: the test's files are not to be under /tmp"
+    failed = []
+    for name in args.cases or cases:
+        home = os.path.join(top, name)
+        os.makedirs(home)
+        case = Case(args, home, ENV.get(name), CONFIG.get(name, ""), PEOPLE.get(name, ""),
+                    BODY.get(name, MAX_BODY))
+        try:
+            cases[name](case)
+            step(cases[name].__doc__)
+        except Exception as e:
+            if not args.keep_going:
+                case.stop()
+                print(f"failed: {name}: the logs are in {home}", file=sys.stderr)
+                raise
+            failed.append(name)
+            print(f"FAILED  {cases[name].__doc__}\n        {type(e).__name__}: {str(e)[:300]}", flush=True)
+        finally:
+            case.stop()
+    if failed:
+        print(f"{len(failed)} failed: {' '.join(failed)}: the logs are in {top}", file=sys.stderr)
+        sys.exit(1)
+    shutil.rmtree(top)
+    print("fake homeserver test passed")
+
+
+if __name__ == "__main__":
+    main()

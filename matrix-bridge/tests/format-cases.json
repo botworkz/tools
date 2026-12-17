@@ -1,0 +1,352 @@
+[
+ {
+  "text": "",
+  "html": "",
+  "body": "",
+  "names": []
+ },
+ {
+  "text": "plain",
+  "html": "plain",
+  "body": "plain",
+  "names": []
+ },
+ {
+  "text": "two\nlines",
+  "html": "two<br>lines",
+  "body": "two\nlines",
+  "names": []
+ },
+ {
+  "text": "a para\n\nanother",
+  "html": "<p>a para</p><p>another</p>",
+  "body": "a para\n\nanother",
+  "names": []
+ },
+ {
+  "text": "  \n",
+  "html": "",
+  "body": "  \n",
+  "names": []
+ },
+ {
+  "text": "trailing\n",
+  "html": "trailing",
+  "body": "trailing\n",
+  "names": []
+ },
+ {
+  "text": "`code` and `more <code>` and ``",
+  "html": "<code>code</code> and <code>more &lt;code&gt;</code> and ``",
+  "body": "`code` and `more <code>` and ``",
+  "names": []
+ },
+ {
+  "text": "a ` lone tick",
+  "html": "a ` lone tick",
+  "body": "a ` lone tick",
+  "names": []
+ },
+ {
+  "text": "`a`b`c`",
+  "html": "<code>a</code>b<code>c</code>",
+  "body": "`a`b`c`",
+  "names": []
+ },
+ {
+  "text": "``` not a fence",
+  "html": "<pre><code class=\"language-not a fence\"></code></pre>",
+  "body": "``` not a fence",
+  "names": []
+ },
+ {
+  "text": "**bold** *em* _em_ ~~del~~ snake_case_name 2*3*4 * not * __init__ ***both***",
+  "html": "<strong>bold</strong> <em>em</em> <em>em</em> <del>del</del> snake_case_name 2*3*4 * not * <em>_init_</em> <strong><em>both</strong></em>",
+  "body": "**bold** *em* _em_ ~~del~~ snake_case_name 2*3*4 * not * __init__ ***both***",
+  "names": []
+ },
+ {
+  "text": "*a* **b**c** _a_b_ ~~~~ ~~a~~~",
+  "html": "<em>a</em> <strong>b</strong>c** <em>a_b</em> <del>~~ </del>a~~~",
+  "body": "*a* **b**c** _a_b_ ~~~~ ~~a~~~",
+  "names": []
+ },
+ {
+  "text": "**unclosed and *also _this",
+  "html": "**unclosed and *also _this",
+  "body": "**unclosed and *also _this",
+  "names": []
+ },
+ {
+  "text": "<b>html</b> & \"quotes\" 'single' > not",
+  "html": "&lt;b&gt;html&lt;/b&gt; &amp; \"quotes\" 'single' &gt; not",
+  "body": "<b>html</b> & \"quotes\" 'single' > not",
+  "names": []
+ },
+ {
+  "text": "[a link](https://example.org/x?a=1&b=2) and https://example.org/y, then http://localhost:8010/z.",
+  "html": "<a href=\"https://example.org/x?a=1&amp;b=2\">a link</a> and <a href=\"https://example.org/y\">https://example.org/y</a>, then <a href=\"http://localhost:8010/z\">http://localhost:8010/z</a>.",
+  "body": "a link and https://example.org/y, then localhost:8010/z.",
+  "names": []
+ },
+ {
+  "text": "[\"quoted\" <text>](http://a.b/c\"d) [not a link](ftp://x) [x](https://a b)",
+  "html": "<a href=\"http://a.b/c&quot;d\">&quot;quoted&quot; &lt;text&gt;</a> [not a link](ftp://x) [x](https://a b)",
+  "body": "\"quoted\" <text> [not a link](ftp://x) [x](https://a b)",
+  "names": []
+ },
+ {
+  "text": "see https://sub.localhost/a and https://localhost and http://my-localhost:1/ and https://notlocalhost.org/",
+  "html": "see <a href=\"https://sub.localhost/a\">https://sub.localhost/a</a> and <a href=\"https://localhost\">https://localhost</a> and <a href=\"http://my-localhost:1/\">http://my-localhost:1/</a> and <a href=\"https://notlocalhost.org/\">https://notlocalhost.org/</a>",
+  "body": "see sub.localhost/a and localhost and http://my-localhost:1/ and https://notlocalhost.org/",
+  "names": []
+ },
+ {
+  "text": "(https://example.org/in-brackets) https://example.org/q?x=[1]; href=\"https://a.b\"",
+  "html": "(<a href=\"https://example.org/in-brackets\">https://example.org/in-brackets</a>) <a href=\"https://example.org/q?x=[1\">https://example.org/q?x=[1</a>]; href=\"https://a.b\"",
+  "body": "(https://example.org/in-brackets) https://example.org/q?x=[1]; href=\"https://a.b\"",
+  "names": []
+ },
+ {
+  "text": "# Heading\n## Two `code`\n####### seven\n#nospace\n#  spaced  ",
+  "html": "<h1>Heading</h1><h2>Two <code>code</code></h2><p>####### seven<br>#nospace</p><h1>spaced  </h1>",
+  "body": "# Heading\n## Two `code`\n####### seven\n#nospace\n#  spaced  ",
+  "names": []
+ },
+ {
+  "text": "- a\n- b\n  more of b\n\tand more\n* c\n+ d\n\n1. one\n2) two\n3.three",
+  "html": "<ul><li>a</li><li>b more of b and more</li><li>c</li><li>d</li></ul><ol><li>one</li><li>two</li></ol><p>3.three</p>",
+  "body": "- a\n- b\n  more of b\n\tand more\n* c\n+ d\n\n1. one\n2) two\n3.three",
+  "names": []
+ },
+ {
+  "text": "1. first\n- then\ntext after",
+  "html": "<ol><li>first</li><li>then</li></ol><p>text after</p>",
+  "body": "1. first\n- then\ntext after",
+  "names": []
+ },
+ {
+  "text": "- item\n\n  not continued",
+  "html": "<ul><li>item</li></ul><p>  not continued</p>",
+  "body": "- item\n\n  not continued",
+  "names": []
+ },
+ {
+  "text": "-not a list\n- \n-  x",
+  "html": "<p>-not a list</p><ul><li></li><li>x</li></ul>",
+  "body": "-not a list\n- \n-  x",
+  "names": []
+ },
+ {
+  "text": "```python\nprint('<hi>')\n**not bold**\n```\nafter",
+  "html": "<pre><code class=\"language-python\">print(&#x27;&lt;hi&gt;&#x27;)\n**not bold**</code></pre><p>after</p>",
+  "body": "```python\nprint('<hi>')\n**not bold**\n```\nafter",
+  "names": []
+ },
+ {
+  "text": "```\nunclosed\n# not a heading",
+  "html": "<pre><code>unclosed\n# not a heading</code></pre>",
+  "body": "```\nunclosed\n# not a heading",
+  "names": []
+ },
+ {
+  "text": "```a\"b<c\ncode\n```",
+  "html": "<pre><code class=\"language-a&quot;b&lt;c\">code</code></pre>",
+  "body": "```a\"b<c\ncode\n```",
+  "names": []
+ },
+ {
+  "text": "> quoted *text*\n>more\n> \nnot quoted\n>",
+  "html": "<blockquote>quoted <em>text</em><br>more<br></blockquote><p>not quoted</p><blockquote></blockquote>",
+  "body": "> quoted *text*\n>more\n> \nnot quoted\n>",
+  "names": []
+ },
+ {
+  "text": ">> nested",
+  "html": "<blockquote>&gt; nested</blockquote>",
+  "body": ">> nested",
+  "names": []
+ },
+ {
+  "text": "| a | b |\n|---|:--|\n| 1 | **2** |\n| `3` | 4\nafter",
+  "html": "<table><thead><tr><th>a</th><th>b</th></tr></thead><tbody><tr><td>1</td><td><strong>2</strong></td></tr><tr><td><code>3</code></td><td>4</td></tr></tbody></table><p>after</p>",
+  "body": "| a | b |\n|---|:--|\n| 1 | **2** |\n| `3` | 4\nafter",
+  "names": []
+ },
+ {
+  "text": "| a | b |\nno rule",
+  "html": "| a | b |<br>no rule",
+  "body": "| a | b |\nno rule",
+  "names": []
+ },
+ {
+  "text": "|a|\n|--",
+  "html": "<table><thead><tr><th>a</th></tr></thead><tbody></tbody></table>",
+  "body": "|a|\n|--",
+  "names": []
+ },
+ {
+  "text": "  | x | y |\n  | -- | -- |\n|1|2|3|",
+  "html": "<table><thead><tr><th>x</th><th>y</th></tr></thead><tbody><tr><td>1</td><td>2</td><td>3</td></tr></tbody></table>",
+  "body": "  | x | y |\n  | -- | -- |\n|1|2|3|",
+  "names": []
+ },
+ {
+  "text": "a | b\n--|--",
+  "html": "a | b<br>--|--",
+  "body": "a | b\n--|--",
+  "names": []
+ },
+ {
+  "text": "text\n| h |\n|---|",
+  "html": "<p>text</p><table><thead><tr><th>h</th></tr></thead><tbody></tbody></table>",
+  "body": "text\n| h |\n|---|",
+  "names": []
+ },
+ {
+  "text": "|  |\n|---|\n||",
+  "html": "<table><thead><tr><th></th></tr></thead><tbody><tr><td></td></tr></tbody></table>",
+  "body": "|  |\n|---|\n||",
+  "names": []
+ },
+ {
+  "text": "@robin hello @perry, and @all @here @Room a@b.c /@path @x-y_z @9lives @@double (@sandy) @billy:server @piper.",
+  "html": "@robin hello @perry, and @all @here @Room a@b.c /@path @x-y_z @9lives @@double (@sandy) @billy:server @piper.",
+  "body": "@robin hello @perry, and @all @here @Room a@b.c /@path @x-y_z @9lives @@double (@sandy) @billy:server @piper.",
+  "names": [
+   "perry",
+   "piper",
+   "robin",
+   "sandy",
+   "x-y_z"
+  ]
+ },
+ {
+  "text": "é ünïcode **wörd** _ça_ naïve*x*y @émile @sunny x",
+  "html": "é ünïcode <strong>wörd</strong> <em>ça</em> naïve*x*y @émile @sunny x",
+  "body": "é ünïcode **wörd** _ça_ naïve*x*y @émile @sunny x",
+  "names": [
+   "sunny"
+  ]
+ },
+ {
+  "text": "tab\tsep *a\tb*",
+  "html": "tab\tsep <em>a\tb</em>",
+  "body": "tab\tsep *a\tb*",
+  "names": []
+ },
+ {
+  "text": "\r\nwindows\r\nlines\r\n",
+  "html": "windows\r<br>lines\r",
+  "body": "\r\nwindows\r\nlines\r\n",
+  "names": []
+ },
+ {
+  "text": "mixed\n# h\n- l\n> q\n```\nc\n```\n| t |\n|---|\np",
+  "html": "<p>mixed</p><h1>h</h1><ul><li>l</li></ul><blockquote>q</blockquote><pre><code>c</code></pre><table><thead><tr><th>t</th></tr></thead><tbody></tbody></table><p>p</p>",
+  "body": "mixed\n# h\n- l\n> q\n```\nc\n```\n| t |\n|---|\np",
+  "names": []
+ },
+ {
+  "text": "a\n\n\n\nb",
+  "html": "<p>a</p><p>b</p>",
+  "body": "a\n\n\n\nb",
+  "names": []
+ },
+ {
+  "text": "x\u00000\u0000y [l](http://a.b)",
+  "html": "x<a href=\"http://a.b\">l</a>y <a href=\"http://a.b\">l</a>",
+  "body": "x\u00000\u0000y l",
+  "names": []
+ },
+ {
+  "text": "_ _ * * ** ** ~~ ~~",
+  "html": "_ _ * * <strong> </strong> <del> </del>",
+  "body": "_ _ * * ** ** ~~ ~~",
+  "names": []
+ },
+ {
+  "text": "http://a.b/c_d_e and *http://a.b/x*y*",
+  "html": "<a href=\"http://a.b/c_d_e\">http://a.b/c_d_e</a> and <em><a href=\"http://a.b/x*y</em>\">http://a.b/x*y*</a>",
+  "body": "http://a.b/c_d_e and *http://a.b/x*y*",
+  "names": []
+ },
+ {
+  "text": "a*b*c *d*e f*g* *h*",
+  "html": "a*b*c <em>d*e f*g</em> <em>h</em>",
+  "body": "a*b*c *d*e f*g* *h*",
+  "names": []
+ },
+ {
+  "text": "[one](http://a.b)[two](http://c.d) [[x]](http://e.f) [y](http://g.h))",
+  "html": "<a href=\"http://a.b\">one</a><a href=\"http://c.d\">two</a> [[x]](<a href=\"http://e.f\">http://e.f</a>) <a href=\"http://g.h\">y</a>)",
+  "body": "onetwo [[x]](http://e.f) y)",
+  "names": []
+ },
+ {
+  "text": "https://a.b/c. https://a.b/d) https://a.b/e] https://a.b/f? <https://a.b/g>",
+  "html": "<a href=\"https://a.b/c\">https://a.b/c</a>. <a href=\"https://a.b/d\">https://a.b/d</a>) <a href=\"https://a.b/e\">https://a.b/e</a>] <a href=\"https://a.b/f\">https://a.b/f</a>? &lt;<a href=\"https://a.b/g&gt\">https://a.b/g&gt</a>;",
+  "body": "https://a.b/c. https://a.b/d) https://a.b/e] https://a.b/f? <https://a.b/g>",
+  "names": []
+ },
+ {
+  "text": "1) x\n2. y\n- z",
+  "html": "<ol><li>x</li><li>y</li><li>z</li></ol>",
+  "body": "1) x\n2. y\n- z",
+  "names": []
+ },
+ {
+  "text": "+ plus\n+ list",
+  "html": "<ul><li>plus</li><li>list</li></ul>",
+  "body": "+ plus\n+ list",
+  "names": []
+ },
+ {
+  "text": "  indented para\n    more",
+  "html": "  indented para<br>    more",
+  "body": "  indented para\n    more",
+  "names": []
+ },
+ {
+  "text": "- a\n   - nested\n- b",
+  "html": "<ul><li>a</li><li>nested</li><li>b</li></ul>",
+  "body": "- a\n   - nested\n- b",
+  "names": []
+ },
+ {
+  "text": "**a\nb**",
+  "html": "**a<br>b**",
+  "body": "**a\nb**",
+  "names": []
+ },
+ {
+  "text": "#",
+  "html": "#",
+  "body": "#",
+  "names": []
+ },
+ {
+  "text": "# ",
+  "html": "<h1></h1>",
+  "body": "# ",
+  "names": []
+ },
+ {
+  "text": "####  x  ##",
+  "html": "<h4>x  ##</h4>",
+  "body": "####  x  ##",
+  "names": []
+ },
+ {
+  "text": "see https://x.example/\"onmouseover=\"alert(1) now",
+  "html": "see <a href=\"https://x.example/\">https://x.example/</a>\"onmouseover=\"alert(1) now",
+  "body": "see https://x.example/\"onmouseover=\"alert(1) now",
+  "names": []
+ },
+ {
+  "text": "https://x.example/it's",
+  "html": "<a href=\"https://x.example/it&#x27;s\">https://x.example/it&#x27;s</a>",
+  "body": "https://x.example/it's",
+  "names": []
+ }
+]

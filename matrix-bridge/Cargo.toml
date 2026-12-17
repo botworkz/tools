@@ -1,0 +1,30 @@
+[package]
+name = "matrix-bridge"
+version = "0.1.0"
+edition = "2024"
+description = "A bridge between a Matrix homeserver and a Claude Code session, as an MCP channel server"
+license = "GPL-3.0-or-later"
+publish = false
+
+[[bin]]
+name = "claude-matrix"
+path = "src/main.rs"
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+fancy-regex = "0.21"
+indexmap = { version = "2", features = ["serde"] }
+mime_guess = "2"
+percent-encoding = "2"
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
+serde = { version = "1", features = ["derive"] }
+# The bridge keeps the order of what it pushes and reads (`preserve_order`)
+# and reads sync events lazily (`raw_value`). Cargo unifies features: in a
+# build of the whole workspace these are on for every crate's serde_json, so
+# their maps keep insertion order there too.
+serde_json = { version = "1", features = ["preserve_order", "raw_value"] }
+tokio = { version = "1", features = ["rt", "macros", "net", "io-util", "io-std", "time", "sync"] }
+toml = "1"
+
+[lints]
+workspace = true

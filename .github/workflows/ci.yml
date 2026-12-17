@@ -31,6 +31,7 @@ on:
     - shasset/**
     - botforge/**
     - viscous/**
+    - matrix-bridge/**
     - botforge-plugin-host/**
     - botforge-plugins/**
   pull_request:
@@ -48,6 +49,7 @@ on:
     - shasset/**
     - botforge/**
     - viscous/**
+    - matrix-bridge/**
     - botforge-plugin-host/**
     - botforge-plugins/**
   workflow_dispatch:
@@ -73,6 +75,13 @@ jobs:
     uses: ./.github/workflows/_crate.yml
     with:
       crate: ${{ matrix.crate }}
+
+  # A crate with no container image: fmt, clippy, tests and a release build.
+  matrix-bridge:
+    uses: ./.github/workflows/_crate.yml
+    with:
+      crate: matrix-bridge
+      image: false
 
   udeps:
     runs-on: ubuntu-latest

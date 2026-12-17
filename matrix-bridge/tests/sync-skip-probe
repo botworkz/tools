@@ -1,0 +1,303 @@
+#!/usr/bin/env python3
+"""Looks for messages that a homeserver's sync passes over: a sync answers with
+a `next_batch` that is past a message, and without the message. Whoever follows
+a room by syncing then never gets it. Seen with continuwuity 26.11.1 under load.
+
+    sync-skip-probe [--rounds N] [--load N] [--before image|plain|none]
+                    [--no-receipts] [--bridge COMMAND] [--config FILE]
+
+It starts a homeserver of its own (`conduwuit` on the PATH) on a spare port of
+127.0.0.1, with its database under $TMPDIR, and removes it afterwards. One
+account sends, another listens: it syncs from where the last sync got to, as a
+client does, and sends a read receipt for each message it is given, as the
+bridge does. In each round the sender sends what --before says (an image whose
+address has no media id, a plain message, or nothing), waits until the listener
+has it, and at once sends a mention: so that the mention is on its way while
+the receipt for the message before it is.
+
+A message the listener is not given in --wait seconds is looked at: whether the
+room's `/messages` has it, whether a sync from the listener's place before it
+has it, whether one from its place now has it, and what the syncs around it
+said. --load starts that many busy loops for the time of the rounds.
+
+With --bridge the listener is the bridge (run as a session would run it), and
+what counts is what it pushes: a message it pushes late, after it has said that
+the sync had passed it over, is counted as recovered, and one it never pushes
+as lost.
+"""
+
+import argparse
+import importlib.machinery
+import importlib.util
+import json
+import os
+import shlex
+import shutil
+import subprocess
+import sys
+import threading
+import time
+
+sys.dont_write_bytecode = True
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import matrix_client  # noqa: E402
+
+loader = importlib.machinery.SourceFileLoader("whole", os.path.join(HERE, "claude-matrix-test"))
+whole = importlib.util.module_from_spec(importlib.util.spec_from_loader("whole", loader))
+loader.exec_module(whole)
+SLOT = whole.SLOT
+FILTER = matrix_client.q(json.dumps({"room": {"timeline": {"limit": 100}}}))
+
+
+def say(*args):
+    print(*args, flush=True)
+
+
+class Listener:
+    """An account that follows its rooms by syncing, and says that it has read."""
+
+    def __init__(self, client, receipts):
+        self.client, self.receipts = client, receipts
+        self.seen = {}      # event id -> when a sync gave it
+        self.syncs = []     # what each sync said: from, to, the ids in it, when
+        self.receipted = []  # (event id, from when, to when)
+        self.since = None
+        self.news = threading.Condition()
+        self.done = False
+
+    def sync(self, since, wait):
+        place = f"&since={matrix_client.q(since)}" if since else ""
+        return self.client.call("GET", f"/_matrix/client/v3/sync?timeout={wait}&filter={FILTER}{place}")
+
+    @staticmethod
+    def ids(answer):
+        return [(room_id, e["event_id"]) for room_id, room in answer.get("rooms", {}).get("join", {}).items()
+                for e in room.get("timeline", {}).get("events", []) if e.get("type") == "m.room.message"]
+
+    def start(self):
+        self.since = self.sync(None, 0)["next_batch"]
+        threading.Thread(target=self.run, daemon=True).start()
+
+    def run(self):
+        while not self.done:
+            try:
+                answer = self.sync(self.since, 30000)
+            except Exception as e:   # the server is stopped at the end
+                if not self.done:
+                    say(f"   the listener's sync failed: {e!r}")
+                    time.sleep(1)
+                continue
+            ids = self.ids(answer)
+            self.syncs.append({"from": self.since, "to": answer["next_batch"], "ids": [i for _, i in ids],
+                               "at": time.monotonic()})
+            for room_id, event_id in ids:
+                with self.news:
+                    self.seen.setdefault(event_id, time.monotonic())
+                    self.news.notify_all()
+                if self.receipts:
+                    began = time.monotonic()
+                    self.client.call("POST", f"/_matrix/client/v3/rooms/{matrix_client.q(room_id)}/receipt/m.read/"
+                                             f"{matrix_client.q(event_id)}", {})
+                    self.receipted.append((event_id, began, time.monotonic()))
+            self.since = answer["next_batch"]
+
+    def wait(self, event_id, text, seconds):
+        with self.news:
+            return self.news.wait_for(lambda: event_id in self.seen, seconds)
+
+    def place(self):
+        return self.since
+
+    def stop(self):
+        self.done = True
+
+
+class BridgeListener:
+    """The bridge, as a session runs it: what it pushes is what it was given."""
+
+    def __init__(self, test, state):
+        self.bridge, self.state = test.bridge, state
+        self.pushed = []     # (when, what was pushed)
+        self.news = threading.Condition()
+        self.done = False
+
+    def start(self):
+        self.bridge.start()
+        threading.Thread(target=self.run, daemon=True).start()
+
+    def run(self):
+        while not self.done:
+            got = self.bridge.next(1)
+            if got:
+                with self.news:
+                    self.pushed.append((time.monotonic(), got))
+                    self.news.notify_all()
+
+    def has(self, text, last=100):
+        """Whether it was pushed, of late: what is waited for has only just been sent."""
+        return any(text in got["content"] and got["meta"].get("kind") != "digest" for _, got in self.pushed[-last:])
+
+    def wait(self, event_id, text, seconds):
+        with self.news:
+            return self.news.wait_for(lambda: self.has(text), seconds)
+
+    def place(self):
+        try:
+            with open(self.state) as f:
+                return json.load(f)["since"]
+        except (OSError, ValueError, KeyError):
+            return None
+
+    def stop(self):
+        self.done = True
+        time.sleep(1.5)
+        self.bridge.stop()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    root = os.path.dirname(HERE)
+    parser.add_argument("--rounds", type=int, default=400)
+    parser.add_argument("--load", type=int, default=0, help="busy loops to run meanwhile")
+    parser.add_argument("--before", choices=("image", "plain", "none"), default="image")
+    parser.add_argument("--no-receipts", action="store_true", help="the listener sends no read receipts")
+    parser.add_argument("--wait", type=float, default=20, help="seconds after which a message counts as not given")
+    parser.add_argument("--bridge", help="the bridge to listen with, in place of the probe's own listener")
+    parser.add_argument("--config", default=os.path.join(root, "config.example.toml"))
+    args = parser.parse_args()
+
+    test = whole.Test(argparse.Namespace(
+        config=args.config, reference=False,
+        bridge=args.bridge or os.path.join(root, "target/debug/claude-matrix")))
+    server, home = test.server, test.home
+    assert server.url.startswith("http://127.0.0.1:") and not server.url.endswith(":8008")
+    loops = []
+    try:
+        server.start()
+        version = subprocess.run(["conduwuit", "--version"], capture_output=True, text=True).stdout.strip()
+        matrix_client.register(server.url, "first", "first-account-0", server.first_token())
+        sender = test.account(test.user)
+        if args.bridge:
+            test.run_command("setup", test.user)
+            room = sender.resolve(test.commons)
+            state = os.path.join(home, f".local/state/claude-matrix/{SLOT}.json")
+            listener = BridgeListener(test, state)
+            listener.start()
+            deadline = time.monotonic() + 40
+            while not listener.has("ready?"):
+                assert time.monotonic() < deadline, "the bridge delivers nothing: see bridge.log"
+                sender.send_text(room, f"@{SLOT} ready?")
+                time.sleep(1)
+            time.sleep(3)
+            observer = matrix_client.Client.saved(server.url, test.creds, SLOT)
+        else:
+            room = sender.call("POST", "/_matrix/client/v3/createRoom", {"preset": "public_chat", "name": "probe"})["room_id"]
+            observer = test.account(SLOT)
+            observer.join(room)
+            listener = Listener(observer, not args.no_receipts)
+            listener.start()
+        what = (f"{version}; {args.rounds} rounds; before each mention: {args.before}; "
+                f"{args.load} busy loops; listener: "
+                + (f"the bridge ({args.bridge})" if args.bridge else
+                   "the probe's, " + ("without" if args.no_receipts else "with") + " read receipts"))
+        say(f"## {what}")
+
+        def in_sync(place, event_id):
+            if place is None:
+                return None
+            answer = observer.call("GET", f"/_matrix/client/v3/sync?timeout=0&filter={FILTER}"
+                                          f"&since={matrix_client.q(place)}")
+            return event_id in [i for _, i in Listener.ids(answer)], answer["next_batch"]
+
+        def look(n, what, event_id, text, before, sent):
+            """What the server says of a message that the listener was not given."""
+            now = listener.place()
+            chunk = observer.call("GET", f"/_matrix/client/v3/rooms/{matrix_client.q(room)}/messages?dir=b&limit=30")["chunk"]
+            found = {"round": n, "what": what, "event": event_id, "place before": before, "place now": now,
+                     "in /messages": event_id in [e["event_id"] for e in chunk],
+                     "in a sync from the place before": in_sync(before, event_id),
+                     "the same again": in_sync(before, event_id),
+                     "in a sync from the place now": in_sync(now, event_id)}
+            if not args.bridge:
+                first = next((n for n, s in enumerate(listener.syncs) if s["at"] >= sent), len(listener.syncs))
+                around = listener.syncs[max(first - 2, 0):first + 3]
+                found["the listener's syncs from then"] = [
+                    {"from": s["from"], "to": s["to"], "messages": len(s["ids"]), "after": round(s["at"] - sent, 3)}
+                    for s in around]
+                found["receipts under way when it was sent"] = [
+                    {"for": "the message before" if i != event_id else "itself",
+                     "from": round(a - sent, 3), "to": round(b - sent, 3)}
+                    for i, a, b in listener.receipted if a <= sent + 0.1 and b >= sent - 0.1]
+            say("   not given: " + json.dumps(found))
+            return found
+
+        loops = [subprocess.Popen([sys.executable, "-c", "while True: pass"]) for _ in range(args.load)]
+        missed, took = [], []
+        began = time.monotonic()
+        for n in range(args.rounds):
+            if args.before != "none":
+                if args.before == "image":
+                    content = {"msgtype": "m.image", "body": f"x{n}.png", "url": "mxc://x",
+                               "m.mentions": {"user_ids": [test.slot_id]}}
+                    text = f"x{n}.png"   # the bridge says the name of what it can't fetch
+                else:
+                    text = f"@{SLOT} a plain one, number {n}."
+                    content = {"msgtype": "m.text", "body": text}
+                before, sent = listener.place(), time.monotonic()
+                event_id = sender.send(room, content)
+                if not listener.wait(event_id, text, args.wait):
+                    missed.append((n, "the one before", event_id, text, look(n, "the one before", event_id, text, before, sent)))
+            text = f"@{SLOT} a mention, number {n}."
+            before, sent = listener.place(), time.monotonic()
+            event_id = sender.send(room, {"msgtype": "m.text", "body": text,
+                                          "m.mentions": {"user_ids": [test.slot_id]}})
+            if listener.wait(event_id, text, args.wait):
+                took.append(time.monotonic() - sent)
+            else:
+                missed.append((n, "the mention", event_id, text, look(n, "the mention", event_id, text, before, sent)))
+        seconds = time.monotonic() - began
+        for loop in loops:
+            loop.kill()
+        loops = []
+        time.sleep(5 if not args.bridge else 75)   # for what comes late, and for a bridge that looks again
+        lost = late = 0
+        for n, what, event_id, text, _ in missed:
+            if args.bridge:
+                came = [t for t, got in listener.pushed if text in got["content"] and got["meta"].get("kind") != "digest"]
+                sent = came and "sent" in [got for _, got in listener.pushed if text in got["content"]][0]["meta"]
+                say(f"   round {n}, {what}: by the end pushed {len(came)} time(s)" + (", as sent earlier" if sent else ""))
+            else:
+                came = [event_id] if event_id in listener.seen else []
+                say(f"   round {n}, {what}: by the end {'given by a later sync' if came else 'never given'}")
+            late += bool(came)
+            lost += not came
+        took.sort()
+        say(f"   {args.rounds} rounds in {seconds:.0f} s; not given in {args.wait:.0f} s: {len(missed)} "
+            f"(rounds {[n for n, *_ in missed]}); of those given later: {late}; never: {lost}; "
+            f"median {took[len(took) // 2]:.3f} s, worst {took[-1]:.3f} s")
+        if args.bridge:
+            twice = {}
+            for _, got in listener.pushed:
+                if got["meta"].get("kind") != "digest":
+                    twice[got["content"]] = twice.get(got["content"], 0) + 1
+            lines = [got["content"] for _, got in listener.pushed
+                     if got["meta"].get("kind") == "digest" and "sync" in got["content"]]
+            say(f"   pushed more than once: {sum(1 for c in twice.values() if c > 1)}; "
+                f"lines about the sync: {len(lines)} {lines[:5]}")
+        listener.stop()
+        if args.bridge:
+            with open(os.path.join(home, "bridge.log")) as f:
+                say("   the bridge's stderr: " + (f.read().strip()[-1500:] or "(nothing)"))
+    finally:
+        for loop in loops:
+            loop.kill()
+        if args.bridge and test.bridge.process and test.bridge.process.poll() is None:
+            test.bridge.process.kill()
+        server.stop()
+        server.log.close()
+        shutil.rmtree(home)
+
+
+if __name__ == "__main__":
+    main()
