@@ -179,8 +179,10 @@ jobs:
       run: |
         set -euo pipefail
         HADOLINT_VERSION=v2.12.0
+        HADOLINT_SHA256=56de6d5e5ec427e17b74fa48d51271c7fc0d61244bf5c90e828aab8362d55010
         curl -fsSL -o /usr/local/bin/hadolint \
           "https://github.com/hadolint/hadolint/releases/download/${HADOLINT_VERSION}/hadolint-Linux-x86_64"
+        echo "${HADOLINT_SHA256}  /usr/local/bin/hadolint" | sha256sum -c -
         chmod +x /usr/local/bin/hadolint
         hadolint --version
 
