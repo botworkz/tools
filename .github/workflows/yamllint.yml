@@ -12,6 +12,7 @@ on:
     - '**/*.yaml'
     - '**/*.yml'
     - '.yamllint'
+    - '.github/yamllint-requirements.txt'
     - '.github/workflows/yamllint.yml'
   pull_request:
     branches:
@@ -20,6 +21,7 @@ on:
     - '**/*.yaml'
     - '**/*.yml'
     - '.yamllint'
+    - '.github/yamllint-requirements.txt'
     - '.github/workflows/yamllint.yml'
   workflow_dispatch:
 
@@ -38,10 +40,10 @@ jobs:
       with:
         python-version: '3.12'
 
-    # Pinned for reproducibility; matches the version we used while
-    # generating the .yamllint config (1.38.x is the current stable line).
+    # yamllint and its dependencies, each at one version and checked
+    # against its hashes.
     - name: Install yamllint
-      run: pip install 'yamllint==1.38.*'
+      run: pip install --require-hashes -r .github/yamllint-requirements.txt
 
     - name: Run yamllint
       run: yamllint --strict -f github .
