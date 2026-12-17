@@ -724,13 +724,18 @@ jobs:
         # testrepo_default is the Compose project network created by earlier
         # `docker compose run` invocations in the testrepo/ working directory.
         # Joining it lets the botforge container resolve "minio" by name.
+        # MinIO no longer publishes images (quay.io and Docker Hub refuse
+        # them): this is Chainguard's build of the same server, pinned by
+        # digest. Chainguard's free tier tags only `latest`, so it is bumped
+        # by hand.
         docker run -d \
           --name minio \
           --network testrepo_default \
           -p 9000:9000 \
           -e MINIO_ROOT_USER=minioadmin \
           -e MINIO_ROOT_PASSWORD=minioadmin \
-          quay.io/minio/minio server /data --console-address ":9001"
+          cgr.dev/chainguard/minio@sha256:2ef0154c31a4a98c80a338a39776e8797c13068bcfd9313fa77b8de95584fae5 \
+          server /data --console-address ":9001"
 
     - name: Wait for MinIO to be healthy
       run: |
