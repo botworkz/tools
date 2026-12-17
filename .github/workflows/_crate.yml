@@ -22,13 +22,15 @@ jobs:
     # Host toolchain is used only by Swatinem/rust-cache to compute cache keys;
     # all cargo commands run inside the bookworm container below.
     - uses: dtolnay/rust-toolchain@stable
+      with:
+        toolchain: 1.100.1
     - uses: Swatinem/rust-cache@v2
     - uses: docker/setup-buildx-action@v4
 
-    - name: Build CI toolchain image (rust:1-slim-bookworm + rustfmt + clippy)
+    - name: Build CI toolchain image (pinned Rust image + rustfmt + clippy)
       run: |
         docker build -t ci-tools:local - <<'EOF'
-        FROM rust:1-slim-bookworm
+        FROM rust:1.100.1-slim-bookworm@sha256:e7e97f5b70b6b2ddad4aa07a235d2cf56863618ea254483aebf9e93fbac6f3bc
         RUN rustup component add rustfmt clippy
         EOF
 
