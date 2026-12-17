@@ -24,8 +24,8 @@ jobs:
   botforge:
     runs-on: ubuntu-24.04
     steps:
-    - uses: actions/checkout@v7
-    - uses: docker/setup-buildx-action@v4
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+    - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
     - name: Reclaim runner disk space
       uses: envoyproxy/toolshed/actions/diskspace@303f50e2d2bfcd0259230e3227cd08e8a95f2c69
     - name: Enable KVM via udev
@@ -62,7 +62,7 @@ jobs:
       run: cargo test -p botforge-plugin-host
 
     - name: Download pre-built botforge binary
-      uses: actions/download-artifact@v8
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
       with:
         name: botforge-binary
         path: .ci-prebuilt/botforge
@@ -452,7 +452,7 @@ jobs:
         print-output: true
     - name: Restore shasset cache
       id: shasset-cache
-      uses: actions/cache/restore@v6
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
       with:
         path: testrepo/.shasset-cache
         key: shasset-botforge-v1-${{ hashFiles('botforge/test/shasset.yaml') }}
@@ -804,7 +804,7 @@ jobs:
 
     - name: Save shasset cache
       if: inputs.name == 'none' && steps.shasset-cache.outputs.cache-hit != 'true'
-      uses: actions/cache/save@v6
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
       with:
         path: testrepo/.shasset-cache
         key: ${{ steps.shasset-cache.outputs.cache-primary-key }}
