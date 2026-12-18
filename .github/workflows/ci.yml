@@ -256,7 +256,7 @@ jobs:
              "architectures": ["amd64"],
              "artifact-pattern": "oci-{arch}-{name}.tar",
              "additional-tags": ["latest"]}
-          ]}
+            ]}
 
     - name: Collect release files
       if: steps.version.outputs.is_release == 'true'
