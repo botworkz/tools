@@ -178,7 +178,7 @@ impl client::Handler for AcceptAllKeys {
 
     async fn check_server_key(
         &mut self,
-        _server_public_key: &russh::keys::ssh_key::PublicKey,
+        _server_public_key: &russh::keys::PublicKeyOrCertificate,
     ) -> std::result::Result<bool, Self::Error> {
         // Equivalent to OpenSSH -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null.
         // These VMs are ephemeral; accepting any host key is intentional.
