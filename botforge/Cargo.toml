@@ -18,7 +18,7 @@ gix = { version = "0.86", default-features = false, features = ["index", "sha1"]
 glob = "0.3"
 globset = "0.4"
 hadris-iso = { version = "1.2.1", features = ["joliet", "read"] }
-nix = { version = "0.31", default-features = false, features = ["term"] }
+nix = { version = "0.32", default-features = false, features = ["term"] }
 rayon = "1"
 signal-hook = "0.4"
 walkdir = "2"

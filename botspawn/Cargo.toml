@@ -12,7 +12,7 @@ path = "src/main.rs"
 anyhow = "1"
 bollard = "0.21"
 futures-util = "0.3"
-nix = { version = "0.31", default-features = false, features = ["user"] }
+nix = { version = "0.32", default-features = false, features = ["user"] }
 tokio = { version = "1", features = ["io-std", "io-util", "macros", "rt-multi-thread"] }
 
 [dev-dependencies]
