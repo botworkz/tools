@@ -20,20 +20,8 @@ it up automatically.
 
 ### Scope: unit tests only
 
-**Coverage numbers reflect unit tests only.**  The following test flows are
-executed by dedicated CI jobs and are *not* instrumented by tarpaulin:
-
-- **qemu/guestfish acceptance tests** — the `botforge` matrix in
-  `.github/workflows/ci.yml` (driven by `_botforge.yml`) boots real QEMU VMs
-  and verifies compressed qcow2 images with guestfish.  These require KVM and
-  cannot run inside a plain `cargo test` environment.
-- **qemu-img decode oracle** — the `_crate.yml` step that runs
-  `native_compress_qemu_img_check_*` tests with `BOTFORGE_REQUIRE_QEMU=1`
-  inside a qemu-utils container.
-
-When reading coverage output, lines gated on `qemu_img_available()` or
-`guestfish_available()` will appear uncovered.  That is expected; those paths
-are covered by the integration CI jobs above.
+Coverage numbers reflect unit tests only: what CI does with the images is not
+instrumented by tarpaulin.
 
 ### Threshold / fail-under
 

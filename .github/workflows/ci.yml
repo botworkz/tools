@@ -4,7 +4,7 @@
 # - Keep VERSION at a pre-release value during development (e.g. 0.4.15-dev).
 # - To cut a release, update VERSION to MAJOR.MINOR.PATCH (no suffix) and merge to main.
 # - publish builds and pushes ghcr.io/botworkz/tools/<crate>:${VERSION} for
-#   each crate in the matrix (shasset, botforge, viscous), and creates a
+#   each crate in the matrix (shasset, viscous), and creates a
 #   GitHub Release for v${VERSION} with the per-crate binaries attached.
 # - On release: [published], bump advances VERSION to the next minor -dev
 #   and pushes back to main.
@@ -21,7 +21,6 @@ on:
     paths:
     - .github/workflows/ci.yml
     - .github/workflows/_crate.yml
-    - .github/workflows/_botforge.yml
     - .dockerignore
     - Makefile
     - tarpaulin.toml
@@ -29,16 +28,12 @@ on:
     - '**/Cargo.toml'
     - Cargo.lock
     - shasset/**
-    - botforge/**
     - viscous/**
-    - botforge-plugin-host/**
-    - botforge-plugins/**
   pull_request:
     branches: [main]
     paths:
     - .github/workflows/ci.yml
     - .github/workflows/_crate.yml
-    - .github/workflows/_botforge.yml
     - .dockerignore
     - Makefile
     - tarpaulin.toml
@@ -46,10 +41,7 @@ on:
     - '**/Cargo.toml'
     - Cargo.lock
     - shasset/**
-    - botforge/**
     - viscous/**
-    - botforge-plugin-host/**
-    - botforge-plugins/**
   workflow_dispatch:
   release:
     types: [published]
@@ -68,7 +60,6 @@ jobs:
       matrix:
         crate:
         - shasset
-        - botforge
         - viscous
     uses: ./.github/workflows/_crate.yml
     with:
@@ -112,14 +103,6 @@ jobs:
     - name: Fallback install cargo-tarpaulin
       if: steps.tarpaulin_install.outcome != 'success'
       run: cargo install cargo-tarpaulin --version 0.38.1 --locked
-    - name: Build plugin fixture cdylibs
-      run: >-
-        cargo build
-        -p botforge-hello-plugin
-        -p botforge-hello-badabi-plugin
-        -p botforge-pigz-plugin
-        -p botforge-github-plugin
-        -p botforge-docker-plugin
     - name: Run unit test coverage
       run: cargo tarpaulin
     - name: Upload coverage report
@@ -130,44 +113,9 @@ jobs:
         retention-days: 14
         if-no-files-found: error
 
-  botforge:
-    needs: crate
-    strategy:
-      fail-fast: false
-      matrix:
-        variant:
-        - name: none
-          compress_enabled: false
-          compressor: ''
-          compressor_opts: ''
-        - name: zstd-default
-          compress_enabled: true
-          compressor: zstd
-          compressor_opts: ''
-        - name: zstd-aggressive
-          compress_enabled: true
-          compressor: zstd
-          compressor_opts: '-19 -T0'
-        - name: zlib
-          compress_enabled: true
-          compressor: zlib
-          compressor_opts: ''
-        - name: pigz
-          compress_enabled: true
-          compressor: pigz
-          compressor_opts: ''
-    uses: ./.github/workflows/_botforge.yml
-    with:
-      compress_enabled: ${{ matrix.variant.compress_enabled }}
-      compressor: ${{ matrix.variant.compressor }}
-      compressor_opts: ${{ matrix.variant.compressor_opts }}
-      name: ${{ matrix.variant.name }}
-
   publish:
     if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
-    needs:
-    - crate
-    - botforge
+    needs: crate
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -193,7 +141,7 @@ jobs:
         # `gh release view` exits 0 if the release exists, non-zero otherwise.
         # When VERSION is non-dev but a release for the tag already exists, the
         # publish path would silently overwrite ghcr.io/botworkz/tools/{shasset,
-        # botforge,viscous}:${raw} container tags and re-upload binary assets
+        # viscous}:${raw} container tags and re-upload binary assets
         # to the existing GitHub Release — all built from a different commit.
         # Refuse to do that: warn loudly and treat this run as a no-op.
         # Recovery is to bump VERSION (either to the next -dev for ongoing
@@ -202,7 +150,7 @@ jobs:
         if gh release view "${tag}" --repo "${{ github.repository }}" >/dev/null 2>&1; then
           echo "is_release=false" >> "$GITHUB_OUTPUT"
           echo "::warning::VERSION=${raw} is non-dev but release ${tag} already exists — " \
-               "refusing to republish (would overwrite ghcr.io/botworkz/tools/{shasset,botforge,viscous}:${raw} " \
+               "refusing to republish (would overwrite ghcr.io/botworkz/tools/{shasset,viscous}:${raw} " \
                "and re-upload release assets from a different commit). Bump VERSION and re-run."
         else
           echo "is_release=true" >> "$GITHUB_OUTPUT"
@@ -239,12 +187,6 @@ jobs:
         manifest-config: |
           {"manifests": [
             {"name": "shasset",
-             "tag": "${{ steps.version.outputs.version }}",
-             "registry": "ghcr.io/botworkz/tools",
-             "architectures": ["amd64"],
-             "artifact-pattern": "oci-{arch}-{name}.tar",
-             "additional-tags": ["latest"]},
-            {"name": "botforge",
              "tag": "${{ steps.version.outputs.version }}",
              "registry": "ghcr.io/botworkz/tools",
              "architectures": ["amd64"],

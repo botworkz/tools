@@ -1,1 +1,0 @@
-botforge fragment file fixture

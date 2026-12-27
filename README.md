@@ -3,8 +3,10 @@
 `botworkz/tools` is a cargo workspace that builds the small CLIs used across the botworkz toolchain:
 
 - **[`shasset/`](./shasset)** — generic, verified-asset downloader and registry manager. Maintains a `shasset.yaml` manifest of named assets (`http(s)://`, `github-release://`, `oci://`) and fetches + verifies them against pinned SHA-256 checksums. Published as `ghcr.io/botworkz/tools/shasset`. The `shasset/` directory also hosts `bin/update-deps`.
-- **[`botforge/`](./botforge)** — build-time CLI for VM artifact workflows: `deps`, `iso`, `payload`, `pack`, `run`, `test`. Wraps the QEMU/KVM, Packer, and ISO toolchains and is distributed as a batteries-included image at `ghcr.io/botworkz/tools/botforge`.
 - **[`viscous/`](./viscous)** — opinionated, agent-friendly directory template generator. Reads a directory containing `__template__.yaml` and renders it into a destination directory, with declarative `for_each` / `when` / per-step conflict semantics. Published as `ghcr.io/botworkz/tools/viscous`.
+
+`botforge` was here up to v0.7.16. It is in [botworkz/botforge](https://github.com/botworkz/botforge) now, and its image is
+`ghcr.io/botworkz/botforge/botforge`.
 
 See each app's `README.md` for usage, schema, and container instructions.
 
@@ -13,9 +15,8 @@ See each app's `README.md` for usage, schema, and container instructions.
 ```
 .
 ├── shasset/        # shasset crate, container image, bin/update-deps, lib/*.sh
-├── botforge/       # botforge crate and container image
 ├── viscous/        # viscous crate, template fixtures, container image
-├── Cargo.toml      # workspace root (members: shasset, botforge, viscous)
+├── Cargo.toml      # workspace root (members: shasset, viscous)
 ├── VERSION         # release version consumed by .github/workflows/ci.yml
 └── .github/workflows/
     ├── ci.yml      # build, test, lint, publish images + GitHub Release on VERSION pushes
@@ -28,7 +29,6 @@ Each image is built with `docker buildx build` from the repo root:
 
 ```sh
 docker buildx build --platform linux/amd64 -f shasset/Dockerfile .   # → load with -t botwork/shasset:local --load
-docker buildx build --platform linux/amd64 -f botforge/Dockerfile .   # → load with -t botwork/botforge:local --load
 docker buildx build --platform linux/amd64 -f viscous/Dockerfile .    # → load with -t botwork/viscous:local --load
 ```
 

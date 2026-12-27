@@ -9,8 +9,10 @@ WORKDIR /build
 # All member Cargo.toml files are needed so cargo can resolve the workspace.
 COPY Cargo.toml Cargo.lock ./
 COPY shasset/Cargo.toml shasset/Cargo.toml
-COPY botforge/Cargo.toml botforge/Cargo.toml
-RUN mkdir -p shasset/src \
+COPY viscous/Cargo.toml viscous/Cargo.toml
+RUN mkdir -p shasset/src viscous/src \
+    && echo '' > viscous/src/lib.rs \
+    && echo 'fn main(){}' > viscous/src/main.rs \
     && echo 'fn main(){}' > shasset/src/main.rs \
     && echo '' > shasset/src/lib.rs \
     && cargo build -p shasset --release --locked \
