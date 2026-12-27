@@ -1,5 +1,5 @@
 [workspace]
-members = ["shasset", "botforge", "botspawn", "viscous", "botforge-plugin-host", "botforge-plugins/pigz", "botforge-plugins/docker", "botforge-plugins/github", "botforge-plugins/test/fixture/hello", "botforge-plugins/test/fixture/hello-badabi"]
+members = ["shasset", "viscous"]
 exclude = ["viscous/tests/fixtures"]
 resolver = "2"
 
@@ -7,13 +7,7 @@ resolver = "2"
 # `[lints] workspace = true` in their `Cargo.toml`. The set is
 # intentionally tiny.
 #
-# `unsafe_code` is intentionally NOT listed here. It has been moved to
-# per-crate `#![forbid(unsafe_code)]` crate-level attributes so that
-# each existing crate (`shasset`, `botforge`, `viscous`) keeps its
-# "no `unsafe`" guarantee explicitly in source, while
-# `botforge-plugin-host` — the one designated blast-radius container
-# for all `.so`/FFI-loading code — is permitted to contain `unsafe`
-# blocks without fighting the workspace gate.
+# `unsafe_code` is NOT listed here: each crate forbids it in its source.
 #
 # Each crate that forbids `unsafe` declares `#![forbid(unsafe_code)]`
 # at the top of its crate root(s). `forbid` (vs `deny`) means a
@@ -22,11 +16,6 @@ resolver = "2"
 # crates has to first remove that attribute in a stand-alone commit,
 # which gets reviewed on its own merits.
 #
-# `botforge-plugin-host` omits `#![forbid(unsafe_code)]` by design —
-# it is the sole sanctioned location for `unsafe` in this workspace.
-# All other crates continue to forbid `unsafe` exactly as before.
-#
-# Any addition of `unsafe` outside `botforge-plugin-host` belongs in
-# a separate PR with its own justification — this is a policy gate,
-# not a style sheet.
+# Any addition of `unsafe` belongs in a separate PR with its own
+# justification — this is a policy gate, not a style sheet.
 [workspace.lints]
