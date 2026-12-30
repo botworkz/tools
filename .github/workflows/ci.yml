@@ -78,7 +78,7 @@ jobs:
       with:
         prefix-key: "udeps"
     - name: Install cargo-udeps
-      uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87  # v2.91.8
+      uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037  # v2.91.10
       with:
         tool: cargo-udeps@0.1.61
     - name: cargo udeps
@@ -96,7 +96,7 @@ jobs:
         shared-key: coverage
     - name: Install cargo-tarpaulin
       id: tarpaulin_install
-      uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87  # v2.91.8
+      uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037  # v2.91.10
       with:
         tool: cargo-tarpaulin@0.38.1
       continue-on-error: true
@@ -181,7 +181,7 @@ jobs:
 
     - name: Publish container images
       if: steps.version.outputs.is_release == 'true'
-      uses: envoyproxy/toolshed/actions/oci/collector@1d3dc1137b2e514b3fd27297e321ebcbd2ba635e
+      uses: envoyproxy/toolshed/actions/oci/collector@a1a73deef09dadce92a3ce9e122d853a1e30b8db
       with:
         artifacts-pattern: oci-amd64-*
         manifest-config: |
@@ -213,7 +213,7 @@ jobs:
 
     - name: Create GitHub Release and upload binaries
       if: steps.version.outputs.is_release == 'true'
-      uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3  # v3.1.0
+      uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5  # v3.1.1
       with:
         tag_name: v${{ steps.version.outputs.version }}
         name: v${{ steps.version.outputs.version }}
